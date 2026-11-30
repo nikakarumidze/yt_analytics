@@ -28,3 +28,6 @@ dbt_packages/
 
 # dbt local user id
 .user.yml
+
+# Personal editor settings
+.vscode/
