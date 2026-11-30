@@ -1,0 +1,41 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+defaults:
+  run:
+    working-directory: yt_analytics
+
+jobs:
+  dbt:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install
+        run: pip install -r ../requirements.txt
+
+      - name: Lint SQL
+        run: sqlfluff lint models tests
+
+      - name: Install dbt packages
+        run: dbt deps
+
+      # Builds sources -> staging -> snapshot -> star schema -> reporting,
+      # enforces the mart contracts, and runs data + unit tests.
+      - name: Build and test
+        run: dbt build
+
+      # Demonstration only: the files have no load timestamp, so freshness uses
+      # the file's modified time, which in CI is the checkout time (always passes).
+      # This step only proves the freshness configuration parses and runs.
+      - name: Source freshness (configuration check only)
+        run: dbt source freshness

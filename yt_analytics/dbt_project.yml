@@ -24,9 +24,7 @@ models:
       +materialized: view
     marts:
       +materialized: table
-
-seeds:
-  yt_analytics:
-    raw_fact_daily_video_metrics:
-      +column_types:
-        Views: varchar          # source has comma-formatted numbers ("2,279"); staging casts
+      # Marts are the published layer (star schema + Power BI tables):
+      # column names and types are enforced at build time.
+      +contract:
+        enforced: true

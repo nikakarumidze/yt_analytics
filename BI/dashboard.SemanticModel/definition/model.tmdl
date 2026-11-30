@@ -10,7 +10,7 @@ annotation __PBI_TimeIntelligenceEnabled = 1
 
 annotation PBI_ProTooling = ["DevMode","MCP-PBIModeling"]
 
-annotation PBI_QueryOrder = ["channel_summary","category_trends","video_performance"]
+annotation PBI_QueryOrder = ["DuckDBPath","channel_summary","category_trends","video_performance"]
 
 ref table channel_summary
 ref table DateTableTemplate_a5609a37-70d7-408d-be0d-9a9c932b8c71

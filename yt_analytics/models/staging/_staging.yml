@@ -1,0 +1,220 @@
+version: 2
+
+models:
+
+  - name: stg_dim_category
+    description: "Cleaned category dimension (view). Renamed columns, null keys removed. One row per category_id."
+    columns:
+      - name: category_id
+        description: "Primary key. Category identifier, e.g. cat_01."
+        data_tests:
+          - unique
+          - not_null
+      - name: category_name
+        description: "Category display name."
+        data_tests:
+          - not_null
+
+  - name: stg_dim_channel
+    description: "Cleaned channel dimension (view). Renamed columns, dates parsed. One row per channel_id. Feeds the snap_dim_channel snapshot."
+    columns:
+      - name: channel_id
+        description: "Primary key. Channel identifier, e.g. ch_001."
+        data_tests:
+          - unique
+          - not_null
+      - name: channel_name
+        description: "Channel display name."
+        data_tests:
+          - not_null
+      - name: channel_published_date
+        description: "Date the channel was created."
+
+  - name: stg_dim_video
+    description: >
+      Cleaned video dimension (view). Null video_ids removed; duplicate video_ids
+      deduplicated (earliest published record kept). One row per video_id.
+      channel_id is format-normalized (ch_01 -> ch_001); IDs that still match
+      no channel are resolved to the unknown-channel member in dim_video.
+    columns:
+      - name: video_id
+        description: "Primary key. Video identifier, e.g. vid_0001."
+        data_tests:
+          - unique
+          - not_null
+      - name: channel_id
+        description: "Owning channel, normalized to ch_ + 3-digit number (ch_01 -> ch_001). May still not match stg_dim_channel."
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_dim_channel')
+                field: channel_id
+              config:
+                # Known source issue: after normalization ch_01 resolves to
+                # ch_001, but ch_0012 becomes ch_012, which does not exist. It
+                # rolls up to the 'Unknown channel' member downstream. Warn on
+                # that 1; fail the build if any new orphans appear.
+                warn_if: ">0"
+                error_if: ">1"
+      - name: source_channel_id
+        description: "Channel ID exactly as delivered, before normalization. Kept for auditing."
+      - name: video_published_date
+        description: "Date the video was published."
+        data_tests:
+          - not_null
+      - name: video_title
+        description: "Video title."
+      - name: video_length_seconds
+        description: "Duration in seconds."
+        data_tests:
+          - not_null
+          - dbt_utils.expression_is_true:
+              arguments:
+                expression: "> 0"
+      - name: category_id
+        description: "Category of the video."
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_dim_category')
+                field: category_id
+      - name: video_type
+        description: "'Long-form' or 'Short-form'."
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['Long-form', 'Short-form']
+
+  - name: stg_fact_daily_video_metrics
+    description: >
+      Cleaned daily video metrics (view). Views un-comma'd and cast; rows with
+      negative views / watch time / comments / shares / impressions removed;
+      negative likes clamped to 0; duplicate (video_id, metrics_date) rows
+      deduplicated (highest views kept). Adds thumbnail_clicks = impressions * ctr.
+      One row per video per day.
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns:
+              - video_id
+              - metrics_date
+    columns:
+      - name: metric_id
+        description: "Primary key: video_id || '_' || metrics_date."
+        data_tests:
+          - unique
+          - not_null
+      - name: video_id
+        description: "Video the metrics belong to."
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_dim_video')
+                field: video_id
+      - name: metrics_date
+        description: "Day the metrics cover."
+        data_tests:
+          - not_null
+      - name: views
+        description: "Views that day."
+        data_tests:
+          - not_null
+          - dbt_utils.expression_is_true:
+              arguments:
+                expression: ">= 0"
+      - name: watch_time_minutes
+        description: "Minutes watched that day."
+        data_tests:
+          - not_null
+          - dbt_utils.expression_is_true:
+              arguments:
+                expression: ">= 0"
+      - name: subscriber_net_change
+        description: "Subscribers gained minus lost that day; can be negative."
+      - name: comments
+        description: "Comments posted that day."
+        data_tests:
+          - not_null
+          - dbt_utils.expression_is_true:
+              arguments:
+                expression: ">= 0"
+      - name: likes
+        description: "Likes that day, negative deltas clamped to 0."
+        data_tests:
+          - not_null
+          - dbt_utils.expression_is_true:
+              arguments:
+                expression: ">= 0"
+      - name: shares
+        description: "Shares that day."
+        data_tests:
+          - not_null
+          - dbt_utils.expression_is_true:
+              arguments:
+                expression: ">= 0"
+      - name: thumbnail_impressions
+        description: "Times the thumbnail was shown that day."
+        data_tests:
+          - not_null
+          - dbt_utils.expression_is_true:
+              arguments:
+                expression: ">= 0"
+      - name: ctr
+        description: "Thumbnail click-through rate as a fraction (0.0234 = 2.34%)."
+        data_tests:
+          - not_null
+          - dbt_utils.expression_is_true:
+              arguments:
+                expression: "between 0 and 1"
+      - name: thumbnail_clicks
+        description: "Derived: thumbnail_impressions * ctr. Additive, so CTR at any grain is sum(clicks) / sum(impressions)."
+
+unit_tests:
+  - name: test_stg_fact_cleaning_rules
+    description: >
+      Comma-formatted views are parsed; negative likes are clamped to 0; rows
+      with negative views are dropped; a duplicated (video, day) keeps the row
+      with the most views; clicks are derived from impressions * ctr.
+    model: stg_fact_daily_video_metrics
+    given:
+      # External (file) sources can't be introspected for fixture types, so
+      # the fixture is SQL with every source column.
+      - input: source('youtube', 'raw_fact_daily_video_metrics')
+        format: sql
+        rows: |
+          select 'v1' as "Video ID", '15/03/2026' as "Metrics Date", '2,279' as "Views",
+                 '10.5' as "Watch Time Minutes", '1' as "Subscriber Net Change", '2' as "Comments",
+                 '-3' as "Likes", '0' as "Shares", '1000' as "Thumbnail Impressions",
+                 '0.05' as "Video level thumbnail impressions CTR (percentage)"
+          union all select 'v1', '15/03/2026', '100', '1', '0', '0', '1', '0', '10', '0.1'
+          union all select 'v2', '15/03/2026', '-5', '1', '0', '0', '1', '0', '10', '0.1'
+    expect:
+      rows:
+        - {metric_id: 'v1_2026-03-15', views: 2279, likes: 0, thumbnail_impressions: 1000, thumbnail_clicks: 50.0}
+
+  - name: test_stg_dim_video_normalizes_channel_id
+    description: >
+      Channel IDs are zero-padded to 3 digits: ch_01 -> ch_001, ch_0012 -> ch_012,
+      a well-formed ch_010 is unchanged, and a value that isn't ch_<digits> passes
+      through. The raw value is kept in source_channel_id.
+    model: stg_dim_video
+    given:
+      - input: source('youtube', 'raw_dim_video')
+        format: sql
+        rows: |
+          select 'v1' as "Video ID", 'ch_01' as "Channel ID", '01/03/2026' as "Video Published Date",
+                 't1' as "Video Title", '60' as "Video Length (Seconds)",
+                 'Long-form' as "Video data Shorts", 'cat_01' as "Video data YouTube category"
+          union all select 'v2', 'ch_0012', '01/03/2026', 't2', '60', 'Long-form', 'cat_01'
+          union all select 'v3', 'ch_010', '01/03/2026', 't3', '60', 'Long-form', 'cat_01'
+          union all select 'v4', 'xyz', '01/03/2026', 't4', '60', 'Long-form', 'cat_01'
+    expect:
+      rows:
+        - {video_id: 'v1', channel_id: 'ch_001', source_channel_id: 'ch_01'}
+        - {video_id: 'v2', channel_id: 'ch_012', source_channel_id: 'ch_0012'}
+        - {video_id: 'v3', channel_id: 'ch_010', source_channel_id: 'ch_010'}
+        - {video_id: 'v4', channel_id: 'xyz', source_channel_id: 'xyz'}

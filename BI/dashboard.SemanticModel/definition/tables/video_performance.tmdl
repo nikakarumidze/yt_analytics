@@ -17,6 +17,14 @@ table video_performance
 
 		annotation SummarizationSetBy = Automatic
 
+	column channel_id
+		dataType: string
+		lineageTag: d33ffa43-01ec-4fe7-b187-dcdc1ae7a29e
+		summarizeBy: none
+		sourceColumn: channel_id
+
+		annotation SummarizationSetBy = Automatic
+
 	column channel_name
 		dataType: string
 		lineageTag: 74f065c5-0499-4d3d-9140-f5601ef95847
@@ -67,47 +75,71 @@ table video_performance
 		annotation SummarizationSetBy = Automatic
 
 	column total_views
-		dataType: string
+		dataType: int64
+		formatString: #,0
 		lineageTag: ad3a6b4c-5d69-4c45-953c-a0064b8091ce
-		summarizeBy: none
+		summarizeBy: sum
 		sourceColumn: total_views
 
 		annotation SummarizationSetBy = Automatic
 
 	column total_watch_time_minutes
-		dataType: string
+		dataType: double
+		formatString: #,0.0
 		lineageTag: 52d36047-e6f9-4acb-a9e8-db92ed615781
-		summarizeBy: none
+		summarizeBy: sum
 		sourceColumn: total_watch_time_minutes
 
 		annotation SummarizationSetBy = Automatic
 
 	column total_likes
-		dataType: string
+		dataType: int64
+		formatString: #,0
 		lineageTag: c536392b-2db5-42e2-a380-3efb15ea1373
-		summarizeBy: none
+		summarizeBy: sum
 		sourceColumn: total_likes
 
 		annotation SummarizationSetBy = Automatic
 
 	column total_shares
-		dataType: string
+		dataType: int64
+		formatString: #,0
 		lineageTag: ace86a4d-2ce8-4316-aded-c0e88310da34
-		summarizeBy: none
+		summarizeBy: sum
 		sourceColumn: total_shares
 
 		annotation SummarizationSetBy = Automatic
 
 	column total_comments
-		dataType: string
+		dataType: int64
+		formatString: #,0
 		lineageTag: a2ae53ba-f88d-4536-9094-d7fe8af55e5f
-		summarizeBy: none
+		summarizeBy: sum
 		sourceColumn: total_comments
 
 		annotation SummarizationSetBy = Automatic
 
+	column total_impressions
+		dataType: int64
+		formatString: #,0
+		lineageTag: 15b61f94-59dc-4a2f-8041-574b638f7802
+		summarizeBy: sum
+		sourceColumn: total_impressions
+
+		annotation SummarizationSetBy = Automatic
+
+	column total_clicks
+		dataType: double
+		formatString: #,0.0
+		lineageTag: edf4a165-0193-4072-8258-fe5e99586dbf
+		summarizeBy: sum
+		sourceColumn: total_clicks
+
+		annotation SummarizationSetBy = Automatic
+
 	column avg_watch_time_per_view_minutes
-		dataType: string
+		dataType: double
+		formatString: 0.00
 		lineageTag: 5c90b60f-ece4-4e33-bd2e-1efe5ae866aa
 		summarizeBy: none
 		sourceColumn: avg_watch_time_per_view_minutes
@@ -115,7 +147,8 @@ table video_performance
 		annotation SummarizationSetBy = Automatic
 
 	column like_rate
-		dataType: string
+		dataType: double
+		formatString: 0.00%
 		lineageTag: e852dab5-94cd-409b-ae50-53e6b507ea9b
 		summarizeBy: none
 		sourceColumn: like_rate
@@ -123,7 +156,8 @@ table video_performance
 		annotation SummarizationSetBy = Automatic
 
 	column avg_ctr
-		dataType: string
+		dataType: double
+		formatString: 0.00%
 		lineageTag: 27bf2ddc-8d49-44fb-beb2-6e1c66bca758
 		summarizeBy: none
 		sourceColumn: avg_ctr
@@ -143,9 +177,10 @@ table video_performance
 		mode: import
 		source =
 				let
-				    Source = Python.Execute("import duckdb#(lf)import pandas as pd#(lf)#(lf)con = duckdb.connect(""C:/Users/nikak/OneDrive/Desktop/yt_analytics/yt_analytics/dev.duckdb"", read_only=True)#(lf)#(lf)df = con.execute(""select * from mart_video_performance"").fetchdf()#(lf)#(lf)df"),
+				    // DuckDBPath is a model parameter: set it once in Transform data > Edit parameters
+				    Source = Python.Execute("import duckdb#(lf)con = duckdb.connect(r'" & DuckDBPath & "', read_only=True)#(lf)df = con.execute('select * from mart_video_performance').fetchdf()#(lf)con.close()"),
 				    df1 = Source{[Name="df"]}[Value],
-				    #"Changed Type" = Table.TransformColumnTypes(df1,{{"video_id", type text}, {"video_title", type text}, {"channel_name", type text}, {"category_name", type text}, {"video_type", type text}, {"video_published_date", type date}, {"video_length_seconds", Int64.Type}, {"total_views", type text}, {"total_watch_time_minutes", type text}, {"total_likes", type text}, {"total_shares", type text}, {"total_comments", type text}, {"avg_watch_time_per_view_minutes", type text}, {"like_rate", type text}, {"avg_ctr", type text}, {"rank_by_views_in_channel", Int64.Type}})
+				    #"Changed Type" = Table.TransformColumnTypes(df1,{{"video_id", type text}, {"video_title", type text}, {"channel_id", type text}, {"channel_name", type text}, {"category_name", type text}, {"video_type", type text}, {"video_published_date", type date}, {"video_length_seconds", Int64.Type}, {"total_views", Int64.Type}, {"total_watch_time_minutes", type number}, {"total_likes", Int64.Type}, {"total_shares", Int64.Type}, {"total_comments", Int64.Type}, {"total_impressions", Int64.Type}, {"total_clicks", type number}, {"avg_watch_time_per_view_minutes", type number}, {"like_rate", type number}, {"avg_ctr", type number}, {"rank_by_views_in_channel", Int64.Type}}, "en-US")
 				in
 				    #"Changed Type"
 

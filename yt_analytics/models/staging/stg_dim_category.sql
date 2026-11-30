@@ -1,5 +1,5 @@
 with source as (
-    select * from {{ ref('raw_dim_category') }}
+    select * from {{ source('youtube', 'raw_dim_category') }}
 ),
 
 renamed as (

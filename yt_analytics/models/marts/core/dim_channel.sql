@@ -8,7 +8,7 @@ with snapshot as (
 
 versions as (
     select
-        dbt_scd_id                                          as channel_key,
+        dbt_scd_id                                              as channel_key,
         channel_id,
         channel_name,
         channel_published_date,
@@ -19,22 +19,22 @@ versions as (
             when row_number() over (partition by channel_id order by dbt_valid_from) = 1
                 then cast('1900-01-01' as timestamp)
             else dbt_valid_from
-        end                                                 as valid_from,
+        end                                                     as valid_from,
         coalesce(dbt_valid_to, cast('9999-12-31' as timestamp)) as valid_to,
-        dbt_valid_to is null                                as is_current
+        dbt_valid_to is null                                    as is_current
     from snapshot
 ),
 
 unknown_member as (
     -- Target for facts whose video points at a channel_id missing from the source
     select
-        '-1'                                                as channel_key,
-        '-1'                                                as channel_id,
-        'Unknown channel'                                   as channel_name,
-        cast(null as date)                                  as channel_published_date,
-        cast('1900-01-01' as timestamp)                     as valid_from,
-        cast('9999-12-31' as timestamp)                     as valid_to,
-        true                                                as is_current
+        '-1'                            as channel_key,
+        '-1'                            as channel_id,
+        'Unknown channel'               as channel_name,
+        cast(null as date)              as channel_published_date,
+        cast('1900-01-01' as timestamp) as valid_from,
+        cast('9999-12-31' as timestamp) as valid_to,
+        true                            as is_current
 )
 
 select * from versions

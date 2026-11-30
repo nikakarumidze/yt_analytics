@@ -1,0 +1,19 @@
+version: 2
+
+exposures:
+  - name: channel_performance_dashboard
+    label: Channel Performance Dashboard
+    type: dashboard
+    maturity: medium
+    url: https://github.com/nikakarumidze/yt_analytics/tree/main/BI
+    description: >
+      Power BI report (BI/dashboard.pbip). Imports the three reporting marts
+      from DuckDB through the DuckDBPath parameter. Rates (CTR, like rate,
+      watch time per view) are DAX measures that divide summed components,
+      never averages of the mart's rate columns.
+    depends_on:
+      - ref('mart_channel_summary')
+      - ref('mart_video_performance')
+      - ref('mart_category_trends')
+    owner:
+      name: nikakarumidze

@@ -17,15 +17,25 @@ snapshots:
       hard_deletes: invalidate
     columns:
       - name: channel_id
+        description: "Natural key of the channel."
         data_tests:
           - not_null
       - name: channel_name
+        description: "Channel name as of this version."
         data_tests:
           - not_null
-      - name: dbt_valid_from
-        data_tests:
-          - not_null
+      - name: channel_published_date
+        description: "Date the channel was created, as of this version."
       - name: dbt_scd_id
+        description: "Unique ID of this version (becomes channel_key in dim_channel)."
         data_tests:
           - unique
           - not_null
+      - name: dbt_updated_at
+        description: "When dbt recorded this version."
+      - name: dbt_valid_from
+        description: "When this version was first captured."
+        data_tests:
+          - not_null
+      - name: dbt_valid_to
+        description: "When this version was superseded or the channel was deleted; NULL for the current version."

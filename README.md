@@ -21,15 +21,17 @@ The project turns raw CSV extracts into a tested **star schema** (one fact table
 ## Quick start
 
 ```bash
-pip install dbt-duckdb
+pip install -r requirements.txt
 cd yt_analytics
 dbt deps
-dbt build            # seeds → staging → snapshot → dims/fact → reporting, with all tests
+dbt build                    # sources → staging → snapshot → dims/fact → reporting, with all tests
+dbt source freshness
+sqlfluff lint models tests
 ```
 
-A project-local `profiles.yml` points at `yt_analytics/dev.duckdb`, so no `~/.dbt` setup is needed.
+A project-local `profiles.yml` points at `yt_analytics/dev.duckdb`, so no `~/.dbt` setup is needed. Override with `YT_ANALYTICS_DUCKDB_PATH`; point at another raw-data folder with `YT_ANALYTICS_DATA_DIR` (default `data/raw`).
 
-Expected result on a fresh clone: `PASS=121 WARN=1 ERROR=0`. The one warning is deliberate (see [Known source data issues](#known-source-data-issues)).
+Expected result on a fresh clone: `PASS=120 WARN=1 ERROR=0 NO-OP=1` (the no-op is the exposure). The one warning is deliberate (see [Known source data issues](#known-source-data-issues)). CI (`.github/workflows/ci.yml`) runs the same lint → build on every push and pull request, plus the freshness command to check its configuration runs (see the note on freshness below).
 
 ---
 
@@ -39,7 +41,7 @@ Expected result on a fresh clone: `PASS=121 WARN=1 ERROR=0`. The one warning is 
 
 ```
 yt_analytics/
-├── seeds/                              # Raw CSV extracts (loaded with dbt seed)
+├── data/raw/                           # Raw CSV extracts, read in place as dbt sources
 │   ├── raw_dim_category.csv
 │   ├── raw_dim_channel.csv
 │   ├── raw_dim_video.csv
@@ -49,8 +51,10 @@ yt_analytics/
 │   └── snapshots.yml                   # snap_dim_channel: SCD Type 2 on the channel dimension
 │
 ├── models/
-│   ├── staging/                        # views: rename, cast, clean, deduplicate (1:1 with seeds)
-│   │   ├── schema.yml
+│   ├── exposures.yml                   # the Power BI dashboard and the marts it reads
+│   ├── staging/                        # views: rename, cast, clean, deduplicate (1:1 with sources)
+│   │   ├── _sources.yml                # raw files + freshness (demonstration)
+│   │   ├── _staging.yml
 │   │   ├── stg_dim_category.sql
 │   │   ├── stg_dim_channel.sql
 │   │   ├── stg_dim_video.sql
@@ -58,7 +62,7 @@ yt_analytics/
 │   │
 │   └── marts/
 │       ├── core/                       # star schema
-│       │   ├── schema.yml
+│       │   ├── _core.yml               # contracts, docs, tests, unit tests
 │       │   ├── dim_channel.sql         # SCD2, from the snapshot
 │       │   ├── dim_video.sql
 │       │   ├── dim_category.sql
@@ -66,7 +70,7 @@ yt_analytics/
 │       │   └── fct_video_daily_metrics.sql   # incremental
 │       │
 │       └── reporting/                  # aggregated tables read by Power BI
-│           ├── schema.yml
+│           ├── _reporting.yml          # contracts, docs, tests, unit tests
 │           ├── mart_channel_summary.sql
 │           ├── mart_video_performance.sql
 │           └── mart_category_trends.sql
@@ -75,18 +79,19 @@ yt_analytics/
 │   ├── assert_marts_reconcile_to_fact.sql
 │   └── assert_ctr_is_impression_weighted.sql
 │
+├── .sqlfluff
 ├── dbt_project.yml
 └── profiles.yml
 ```
 
-The seeds stand in for raw tables loaded by an ingestion tool, so they are referenced with `ref()` and there is no `sources.yml`.
+The raw extracts are declared as dbt **sources** and read in place by DuckDB (`read_csv`, all columns as text; staging does the typing). They used to be seeds, but seeds are meant for small static lookup data and can't carry freshness checks.
 
 ---
 
 ## Data flow
 
 ```
-seeds (raw_*)
+sources (data/raw/*.csv)
   └── staging (views)
         ├── stg_dim_channel ──► snap_dim_channel (snapshot, SCD2) ──► dim_channel
         ├── stg_dim_video ─────────────────────────────────────────► dim_video
@@ -113,6 +118,8 @@ seeds (raw_*)
 `thumbnail_impressions`, `thumbnail_clicks` (all additive), plus the daily `ctr` (non-additive).
 
 Descriptive attributes such as channel name, category and title are **not** copied into the fact. They are joined in from the dimensions at query time, so a dimension change applies to all history without reprocessing the fact.
+
+**Channel attribution**: which channel a video belongs to is a video attribute, so it lives in `dim_video`. The fact's `channel_id` and `channel_key` are *as loaded*: the incremental model looks them up when a row is first inserted and doesn't rewrite them later. If a video moved channels, rows older than the lookback window would keep the old channel. They exist for point-in-time (SCD2) analysis only. Every reporting mart attributes videos to channels through `dim_video`, so `mart_channel_summary` and `mart_video_performance` always agree on a video's channel.
 
 **Unknown members**: `dim_channel` and `dim_category` each include a `'-1'` row. Videos whose channel or category ID has no match point to it, so joins never drop rows and totals always reconcile.
 
@@ -143,7 +150,7 @@ where metrics_date >= (
 
 - **Lookback window**: each run re-reads the last `fct_lookback_days` (default 3) days instead of only dates after the max. Late-arriving rows and restated recent rows get merged in, and the merge on `metric_id` makes reruns idempotent.
 - **Older corrections**: widen the window for one run (`dbt build --vars '{fct_lookback_days: 30}'`) or rebuild with `--full-refresh`.
-- **No stale attributes**: the fact stores keys only, so renaming a channel or re-categorising a video needs no backfill.
+- **No stale attributes**: names, categories and titles come from the dimensions, so renaming a channel or re-categorising a video needs no backfill. The fact's as-loaded `channel_id` / `channel_key` are the exception (see *Channel attribution* above); the marts don't use them.
 
 This was verified by restating a row inside the window, restating one outside it, adding a new date and renaming a channel, then running `dbt build` without `--full-refresh`. The in-window row was updated, the new date was inserted, the out-of-window row was unchanged (as designed), and the rename was picked up.
 
@@ -177,7 +184,7 @@ The snapshot only starts recording on its first run, so each channel's first ver
 
 How it is used downstream:
 - **Point-in-time**: `fct_video_daily_metrics.channel_key` is the channel version in effect on `date_day`. Join on `channel_key` to see a channel as it was at the time.
-- **Current**: the reporting marts join on `channel_id` with `is_current`, so they always show the latest channel name.
+- **Current**: the reporting marts take each video's channel from `dim_video` and join to `dim_channel` on `channel_id` with `is_current`, so they always show the video's current channel and its latest name.
 
 ---
 
@@ -206,7 +213,7 @@ Every ratio is built from summed numerators and denominators, never as an averag
 
 ## Tests
 
-105 data tests: generic tests in each layer's `schema.yml` plus 2 singular tests.
+105 data tests: generic tests in each layer's properties file (`_staging.yml`, `_core.yml`, `_reporting.yml`) plus 2 singular tests.
 
 | Layer | What is tested |
 |---|---|
@@ -218,6 +225,27 @@ Every ratio is built from summed numerators and denominators, never as an averag
 
 All tests use the dbt 1.10+ `data_tests:` / `arguments:` syntax.
 
+### Unit tests
+
+| Unit test | Guards |
+| --- | --- |
+| `test_stg_fact_cleaning_rules` | Comma-formatted views parsed; negative likes clamped; negative-view rows dropped; duplicate (video, day) keeps most views; clicks = impressions × ctr |
+| `test_fct_channel_key_is_point_in_time` | Facts get the channel version valid on their date (boundary inclusive), unknown channels get `'-1'` |
+| `test_stg_dim_video_normalizes_channel_id` | `ch_01` → `ch_001`, `ch_0012` → `ch_012`, well-formed IDs unchanged, non-matching values pass through; raw value kept |
+| `test_mart_channel_summary_ctr_is_impression_weighted` | 100/1,000 and 90/9,000 clicks give 1.9% CTR, not the 5.5% average of daily rates. The fact's `channel_id` is deliberately stale in the fixture, so the test also fails if the mart attributes channels from the fact instead of `dim_video` |
+
+Each one was checked by reintroducing the bug it guards against and confirming the test fails.
+
+### Other quality checks
+
+| Check | Where |
+| --- | --- |
+| **Model contracts** | Enforced on every mart (`dbt_project.yml`): column names and types are checked at build time. Integer sums are cast to `bigint`; DuckDB returns `HUGEINT` for `sum()`, which the Power BI Python bridge can't load as a number |
+| **Column docs** | Every column of every source, model and the snapshot is described |
+| **Source freshness** | `raw_fact_daily_video_metrics`: warn after 2 days, error after 7. Dimensions are reference data and are not checked. **Demonstration pattern, not a real check.** The files have no load timestamp, so freshness uses each file's last-modified time. In CI that is the checkout time, so the check always passes; locally it only shows when the file was last copied. It shows how freshness is configured (thresholds plus `loaded_at_query`). With a real ingestion tool, point `loaded_at_field` at the tool's load timestamp (e.g. `_loaded_at`) instead. |
+| **Exposure** | `models/exposures.yml` declares the Power BI dashboard and its three marts |
+| **SQL linting** | `sqlfluff` with the DuckDB dialect and Jinja templater; the house style (aligned aliases) is enforced, not just tolerated |
+
 ---
 
 ## Known source data issues
@@ -226,12 +254,12 @@ All tests use the dbt 1.10+ `data_tests:` / `arguments:` syntax.
 |---|---|---|
 | 5 null `video_id`s | raw_dim_video | Filtered in staging |
 | 3 duplicate `video_id`s | raw_dim_video | Deduplicated: earliest published record kept |
-| 2 videos with malformed `channel_id` (`ch_01`, `ch_0012`) | raw_dim_video | Not remapped, because it is ambiguous whether `ch_01` means `ch_001` or `ch_010`. They roll up to the `Unknown channel` member. The staging relationships test **warns** on these 2 and **errors** if any new orphans appear (`warn_if: ">0"`, `error_if: ">2"`) |
+| 2 videos with malformed `channel_id` (`ch_01`, `ch_0012`) | raw_dim_video | **Decision: normalize the ID format in staging.** Every valid ID is `ch_` plus a 3-digit zero-padded number, so staging parses the number and re-pads it. `ch_01` (`vid_0222`) becomes `ch_001` and is recovered. A typo of `ch_010` would need a wrong digit as well as a wrong width, so `ch_001` is the far likelier reading. `ch_0012` becomes `ch_012`, which doesn't exist, so it stays on the `Unknown channel` member instead of being guessed. The raw value is kept in `source_channel_id`. The staging relationships test **warns** on that 1 orphan and **errors** if any new ones appear (`warn_if: ">0"`, `error_if: ">1"`) |
 | 22 duplicate `(video_id, metrics_date)` pairs | raw_fact | Deduplicated: row with highest views kept |
 | 5 negative `views`, 11 negative `watch_time_minutes` | raw_fact | Rows filtered out |
 | 329 negative `likes` (YouTube removes fraudulent likes) | raw_fact | Clamped to 0 |
 | December 2025 missing entirely | raw_fact | Documented. `dim_date` still has these days, so gaps are visible |
-| Views stored as comma-formatted text (`"2,279"`) | raw_fact | Seed loads as `varchar`; staging strips commas and casts |
+| Views stored as comma-formatted text (`"2,279"`) | raw_fact | Source is read as text; staging strips commas and casts |
 | CTR column labelled "percentage" but holds a fraction | raw_fact | Renamed to `ctr`, documented as a fraction |
 
 ---
@@ -240,7 +268,11 @@ All tests use the dbt 1.10+ `data_tests:` / `arguments:` syntax.
 
 ![Dashboard](dashboard.png)
 
-The Power BI project in `BI/` reads the three reporting marts from `dev.duckdb`.
+The Power BI project in `BI/` imports the three reporting marts from DuckDB through a Python source step.
+
+- **Connection**: the database path is a model parameter, `DuckDBPath`. Set it once in *Transform data → Edit parameters* (forward slashes). Power BI needs Python with `duckdb` and `pandas`.
+- **Measures divide sums**: `CTR = DIVIDE(SUM(total_clicks), SUM(total_impressions))`, and likewise for like rate and watch time per view. No measure averages a rate column, so totals and slicer selections stay correct.
+- **The dashboard is generated from the data**: the HTML sections (KPIs, channel bars, category trends, long vs short form, top videos) are built in DAX from the marts. Earlier versions were static HTML with typed-in numbers, which had drifted from the data (e.g. "Avg CTR 3.6%" vs the actual 3.41%, "21.7 min/view" vs 12.2).
 
 ---
 

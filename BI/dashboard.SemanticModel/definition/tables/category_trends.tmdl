@@ -43,31 +43,53 @@ table category_trends
 		annotation SummarizationSetBy = Automatic
 
 	column total_views
-		dataType: string
+		dataType: int64
+		formatString: #,0
 		lineageTag: cabee30f-62fe-4098-8b4e-27aed4a7ccf7
-		summarizeBy: none
+		summarizeBy: sum
 		sourceColumn: total_views
 
 		annotation SummarizationSetBy = Automatic
 
 	column total_watch_time_minutes
-		dataType: string
+		dataType: double
+		formatString: #,0.0
 		lineageTag: 60ec57d7-f83c-432d-8397-44d6f7982e01
-		summarizeBy: none
+		summarizeBy: sum
 		sourceColumn: total_watch_time_minutes
 
 		annotation SummarizationSetBy = Automatic
 
 	column total_likes
-		dataType: string
+		dataType: int64
+		formatString: #,0
 		lineageTag: 14100a33-730f-479f-89fe-8e043e7ce2b9
-		summarizeBy: none
+		summarizeBy: sum
 		sourceColumn: total_likes
 
 		annotation SummarizationSetBy = Automatic
 
+	column total_impressions
+		dataType: int64
+		formatString: #,0
+		lineageTag: 7ceee8b1-a90a-42b2-8269-85ac71fabcfc
+		summarizeBy: sum
+		sourceColumn: total_impressions
+
+		annotation SummarizationSetBy = Automatic
+
+	column total_clicks
+		dataType: double
+		formatString: #,0.0
+		lineageTag: 13bd9233-c93f-4593-887e-fb8d1b1bc6ee
+		summarizeBy: sum
+		sourceColumn: total_clicks
+
+		annotation SummarizationSetBy = Automatic
+
 	column avg_watch_time_per_view_minutes
-		dataType: string
+		dataType: double
+		formatString: 0.00
 		lineageTag: d54ca938-041c-48fb-8cd0-980e9b549725
 		summarizeBy: none
 		sourceColumn: avg_watch_time_per_view_minutes
@@ -75,7 +97,8 @@ table category_trends
 		annotation SummarizationSetBy = Automatic
 
 	column like_rate
-		dataType: string
+		dataType: double
+		formatString: 0.00%
 		lineageTag: 36bddc75-aa9f-4f4d-8bac-c6ba1896828f
 		summarizeBy: none
 		sourceColumn: like_rate
@@ -83,7 +106,8 @@ table category_trends
 		annotation SummarizationSetBy = Automatic
 
 	column avg_ctr
-		dataType: string
+		dataType: double
+		formatString: 0.00%
 		lineageTag: 8703c4dc-fd32-4011-bd1f-d90aaab15f84
 		summarizeBy: none
 		sourceColumn: avg_ctr
@@ -94,9 +118,10 @@ table category_trends
 		mode: import
 		source =
 				let
-				    Source = Python.Execute("import duckdb#(lf)import pandas as pd#(lf)#(lf)con = duckdb.connect(""C:/Users/nikak/OneDrive/Desktop/yt_analytics/yt_analytics/dev.duckdb"", read_only=True)#(lf)#(lf)df = con.execute(""select * from mart_category_trends"").fetchdf()#(lf)#(lf)df"),
+				    // DuckDBPath is a model parameter: set it once in Transform data > Edit parameters
+				    Source = Python.Execute("import duckdb#(lf)con = duckdb.connect(r'" & DuckDBPath & "', read_only=True)#(lf)df = con.execute('select * from mart_category_trends').fetchdf()#(lf)con.close()"),
 				    df1 = Source{[Name="df"]}[Value],
-				    #"Changed Type" = Table.TransformColumnTypes(df1,{{"category_name", type text}, {"metrics_month", type date}, {"video_type", type text}, {"active_videos", Int64.Type}, {"total_views", type text}, {"total_watch_time_minutes", type text}, {"total_likes", type text}, {"avg_watch_time_per_view_minutes", type text}, {"like_rate", type text}, {"avg_ctr", type text}})
+				    #"Changed Type" = Table.TransformColumnTypes(df1,{{"category_name", type text}, {"metrics_month", type date}, {"video_type", type text}, {"active_videos", Int64.Type}, {"total_views", Int64.Type}, {"total_watch_time_minutes", type number}, {"total_likes", Int64.Type}, {"total_impressions", Int64.Type}, {"total_clicks", type number}, {"avg_watch_time_per_view_minutes", type number}, {"like_rate", type number}, {"avg_ctr", type number}}, "en-US")
 				in
 				    #"Changed Type"
 
