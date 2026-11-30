@@ -1,0 +1,53 @@
+[sqlfluff]
+dialect = duckdb
+# The jinja templater renders ref/source/config with dbt's builtins and loads
+# the project macros, so linting needs no database connection.
+templater = jinja
+max_line_length = 120
+exclude_rules = structure.column_order, references.quoting
+
+[sqlfluff:templater:jinja]
+apply_dbt_builtins = True
+load_macros_from_path = macros
+
+[sqlfluff:indentation]
+tab_space_size = 4
+
+[sqlfluff:rules:capitalisation.keywords]
+capitalisation_policy = lower
+
+[sqlfluff:rules:capitalisation.functions]
+extended_capitalisation_policy = lower
+
+[sqlfluff:rules:capitalisation.literals]
+capitalisation_policy = lower
+
+[sqlfluff:rules:capitalisation.types]
+extended_capitalisation_policy = lower
+
+[sqlfluff:rules:aliasing.table]
+aliasing = explicit
+
+[sqlfluff:rules:aliasing.column]
+aliasing = explicit
+
+[sqlfluff:rules:ambiguous.column_references]
+group_by_and_order_by_style = consistent
+
+[sqlfluff:rules:references.keywords]
+# Metric and date-part names used across the marts and Power BI
+ignore_words = views,comments,shares,likes,year,month
+
+# House style in this project: column aliases are aligned within a select.
+[sqlfluff:layout:type:alias_expression]
+spacing_before = align
+align_within = select_clause
+align_scope = bracketed
+
+# Raw export columns carry spaces and parentheses ("Video Length (Seconds)").
+[sqlfluff:rules:references.special_chars]
+allow_space_in_identifier = True
+additional_allowed_characters = ()
+
+[sqlfluff:rules:convention.casting_style]
+preferred_type_casting_style = cast

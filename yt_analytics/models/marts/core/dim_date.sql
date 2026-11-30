@@ -15,12 +15,12 @@ spine as (
 
 select
     date_day,
-    cast(date_trunc('month', date_day) as date)    as month_start,
-    cast(date_trunc('week', date_day) as date)     as week_start,
-    year(date_day)                                 as year,
-    month(date_day)                                as month,
-    strftime(date_day, '%B')                       as month_name,
-    isodow(date_day)                               as day_of_week,
-    strftime(date_day, '%A')                       as day_name,
-    isodow(date_day) in (6, 7)                     as is_weekend
+    cast(date_trunc('month', date_day) as date) as month_start,
+    cast(date_trunc('week', date_day) as date)  as week_start,
+    year(date_day)                              as year,
+    month(date_day)                             as month,
+    strftime(date_day, '%B')                    as month_name,
+    isodow(date_day)                            as day_of_week,
+    strftime(date_day, '%A')                    as day_name,
+    isodow(date_day) in (6, 7)                  as is_weekend
 from spine

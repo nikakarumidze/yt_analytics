@@ -1,0 +1,276 @@
+version: 2
+
+models:
+
+  - name: dim_channel
+    description: >
+      SCD Type 2 channel dimension, built from snap_dim_channel.
+      Grain: one row per channel version. Filter is_current = true for the
+      latest attributes; join on channel_key for point-in-time attributes.
+      Includes an unknown member (channel_key = '-1').
+    columns:
+      - name: channel_key
+        description: "Surrogate key of the channel version (snapshot dbt_scd_id)."
+        data_type: varchar
+        constraints:
+          - type: not_null
+        data_tests:
+          - unique
+          - not_null
+      - name: channel_id
+        description: "Durable natural key, shared by all versions of a channel."
+        data_type: varchar
+        data_tests:
+          - not_null
+          - unique:
+              config:
+                where: "is_current"
+      - name: channel_name
+        description: "Channel name as of this version."
+        data_type: varchar
+        data_tests:
+          - not_null
+      - name: channel_published_date
+        description: "Date the channel was created. NULL for the unknown member."
+        data_type: date
+      - name: valid_from
+        description: "Start of validity (inclusive). First version is backdated to 1900-01-01."
+        data_type: timestamp
+        data_tests:
+          - not_null
+      - name: valid_to
+        description: "End of validity (exclusive). 9999-12-31 for the current version."
+        data_type: timestamp
+        data_tests:
+          - not_null
+      - name: is_current
+        description: "True for the latest version of each channel."
+        data_type: boolean
+        data_tests:
+          - not_null
+
+  - name: dim_video
+    description: >
+      Video dimension. Grain: one row per video. Unmatched channel/category IDs
+      are mapped to the '-1' unknown member; source_channel_id keeps the raw value.
+    columns:
+      - name: video_id
+        description: "Primary key. Video identifier."
+        data_type: varchar
+        constraints:
+          - type: not_null
+        data_tests:
+          - unique
+          - not_null
+      - name: video_title
+        description: "Video title."
+        data_type: varchar
+        data_tests:
+          - not_null
+      - name: video_type
+        description: "'Long-form' or 'Short-form'."
+        data_type: varchar
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ['Long-form', 'Short-form']
+      - name: video_published_date
+        description: "Date the video was published."
+        data_type: date
+      - name: video_length_seconds
+        description: "Duration in seconds."
+        data_type: integer
+      - name: channel_id
+        description: "Owning channel (durable key); '-1' if the source ID matched no channel."
+        data_type: varchar
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_channel')
+                field: channel_id
+      - name: category_id
+        description: "Category; '-1' if the source ID matched no category."
+        data_type: varchar
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_category')
+                field: category_id
+      - name: source_channel_id
+        description: "Channel ID exactly as delivered, kept for auditing unmapped IDs."
+        data_type: varchar
+
+  - name: dim_category
+    description: "Category dimension. Grain: one row per YouTube category, plus an unknown member ('-1')."
+    columns:
+      - name: category_id
+        description: "Primary key. Category identifier."
+        data_type: varchar
+        constraints:
+          - type: not_null
+        data_tests:
+          - unique
+          - not_null
+      - name: category_name
+        description: "Category display name."
+        data_type: varchar
+        data_tests:
+          - not_null
+
+  - name: dim_date
+    description: "Date dimension. Grain: one row per calendar day across the metrics date range."
+    columns:
+      - name: date_day
+        description: "Primary key. Calendar day."
+        data_type: date
+        constraints:
+          - type: not_null
+        data_tests:
+          - unique
+          - not_null
+      - name: month_start
+        description: "First day of the month."
+        data_type: date
+      - name: week_start
+        description: "Monday of the ISO week."
+        data_type: date
+      - name: year
+        description: "Calendar year."
+        data_type: bigint
+      - name: month
+        description: "Month number, 1-12."
+        data_type: bigint
+      - name: month_name
+        description: "Month name, e.g. March."
+        data_type: varchar
+      - name: day_of_week
+        description: "ISO day of week, 1 = Monday ... 7 = Sunday."
+        data_type: bigint
+      - name: day_name
+        description: "Day name, e.g. Monday."
+        data_type: varchar
+      - name: is_weekend
+        description: "True on Saturday and Sunday."
+        data_type: boolean
+
+  - name: fct_video_daily_metrics
+    description: >
+      Daily video performance fact. Grain: one row per video per day.
+      Incremental (merge on metric_id) with a trailing lookback window of
+      var('fct_lookback_days') days. Contains only keys and measures.
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns:
+              - video_id
+              - date_day
+    columns:
+      - name: metric_id
+        description: "Primary key: video_id || '_' || date_day."
+        data_type: varchar
+        constraints:
+          - type: not_null
+        data_tests:
+          - unique
+          - not_null
+      - name: date_day
+        description: "Day the metrics cover. Foreign key to dim_date."
+        data_type: date
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_date')
+                field: date_day
+      - name: video_id
+        description: "Foreign key to dim_video."
+        data_type: varchar
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_video')
+                field: video_id
+      - name: channel_id
+        description: "Channel the video belonged to when this row was loaded (as-loaded; later runs don't rewrite it). For current attribution join through dim_video, as the marts do."
+        data_type: varchar
+        data_tests:
+          - not_null
+      - name: channel_key
+        description: "Channel version in effect on date_day (SCD2 point-in-time key)."
+        data_type: varchar
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_channel')
+                field: channel_key
+      - name: views
+        description: "Views that day."
+        data_type: integer
+        data_tests:
+          - not_null
+          - dbt_utils.expression_is_true:
+              arguments:
+                expression: ">= 0"
+      - name: watch_time_minutes
+        description: "Minutes watched that day."
+        data_type: double
+      - name: subscriber_net_change
+        description: "Subscribers gained minus lost that day."
+        data_type: integer
+      - name: likes
+        description: "Likes that day (negative deltas clamped to 0)."
+        data_type: integer
+      - name: comments
+        description: "Comments posted that day."
+        data_type: integer
+      - name: shares
+        description: "Shares that day."
+        data_type: integer
+      - name: thumbnail_impressions
+        description: "Thumbnail impressions that day."
+        data_type: integer
+        data_tests:
+          - not_null
+      - name: thumbnail_clicks
+        description: "Derived: thumbnail_impressions * ctr. Additive."
+        data_type: double
+        data_tests:
+          - not_null
+      - name: ctr
+        description: "Daily CTR (fraction). Non-additive: aggregate as sum(thumbnail_clicks) / sum(thumbnail_impressions)."
+        data_type: double
+
+unit_tests:
+  - name: test_fct_channel_key_is_point_in_time
+    description: >
+      A channel renamed on 2026-03-10 has two versions. Facts before the change
+      get the old version's key, facts on/after it get the new one, and a video
+      whose channel is missing gets the unknown member.
+    model: fct_video_daily_metrics
+    overrides:
+      macros:
+        is_incremental: false
+    given:
+      - input: ref('stg_fact_daily_video_metrics')
+        rows:
+          - {metric_id: 'v1_a', video_id: 'v1', metrics_date: '2026-03-09', views: 1, thumbnail_impressions: 1, thumbnail_clicks: 0}
+          - {metric_id: 'v1_b', video_id: 'v1', metrics_date: '2026-03-10', views: 1, thumbnail_impressions: 1, thumbnail_clicks: 0}
+          - {metric_id: 'v9_a', video_id: 'v9', metrics_date: '2026-03-10', views: 1, thumbnail_impressions: 1, thumbnail_clicks: 0}
+      - input: ref('dim_video')
+        rows:
+          - {video_id: 'v1', channel_id: 'ch1'}
+          - {video_id: 'v9', channel_id: '-1'}
+      - input: ref('dim_channel')
+        rows:
+          - {channel_key: 'k_old', channel_id: 'ch1', valid_from: '1900-01-01 00:00:00', valid_to: '2026-03-10 00:00:00'}
+          - {channel_key: 'k_new', channel_id: 'ch1', valid_from: '2026-03-10 00:00:00', valid_to: '9999-12-31 00:00:00'}
+          - {channel_key: '-1', channel_id: '-1', valid_from: '1900-01-01 00:00:00', valid_to: '9999-12-31 00:00:00'}
+    expect:
+      rows:
+        - {metric_id: 'v1_a', channel_id: 'ch1', channel_key: 'k_old'}
+        - {metric_id: 'v1_b', channel_id: 'ch1', channel_key: 'k_new'}
+        - {metric_id: 'v9_a', channel_id: '-1', channel_key: '-1'}

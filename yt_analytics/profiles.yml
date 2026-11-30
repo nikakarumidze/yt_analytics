@@ -5,5 +5,5 @@ yt_analytics:
   outputs:
     dev:
       type: duckdb
-      path: dev.duckdb
+      path: "{{ env_var('YT_ANALYTICS_DUCKDB_PATH', 'dev.duckdb') }}"
       threads: 4

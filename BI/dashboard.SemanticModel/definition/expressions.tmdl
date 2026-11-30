@@ -1,0 +1,7 @@
+expression DuckDBPath = "C:/Users/nikak/OneDrive/Desktop/GitHub Projects/yt_analytics/yt_analytics/dev.duckdb" meta [IsParameterQuery=true, Type="Text", IsParameterQueryRequired=true]
+	lineageTag: 9173ca22-f27c-468c-980a-966b735fddb2
+
+	annotation PBI_ResultType = Text
+
+	annotation PBI_NavigationStepName = Navigation
+

@@ -12,8 +12,3 @@ relationship 79bb470e-7bbf-4acf-b21c-3a8f3f393be8
 	joinOnDateBehavior: datePartOnly
 	fromColumn: video_performance.video_published_date
 	toColumn: LocalDateTable_ec46a9b3-c9f9-46bf-9f30-7feac846e0b8.Date
-
-relationship AutoDetected_4fd63f43-7cf9-4fdc-83fc-a8530b08510b
-	fromColumn: video_performance.total_views
-	toColumn: category_trends.total_views
-

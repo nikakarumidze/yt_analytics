@@ -1,0 +1,90 @@
+version: 2
+
+# Raw CSV extracts, read in place by DuckDB (dbt-duckdb external sources).
+# They were dbt seeds before; seeds can't carry source freshness, and they're
+# meant for small static lookup data, not a 34.5K-row daily fact extract.
+#
+# Folder: YT_ANALYTICS_DATA_DIR, default data/raw (relative to this project).
+# Every column is read as VARCHAR (all_varchar) and typed in staging, so a
+# malformed value surfaces in one column instead of failing the whole file.
+
+sources:
+  - name: youtube
+    description: "Raw CSV extracts from the agency's YouTube Analytics export."
+    config:
+      external_location: >-
+        read_csv('{{ env_var("YT_ANALYTICS_DATA_DIR", "data/raw") }}/{name}.csv',
+        header = true, all_varchar = true)
+
+    tables:
+      - name: raw_dim_category
+        description: "YouTube categories used by the channels. One row per category."
+        columns:
+          - name: Category ID
+            description: "Category identifier, e.g. cat_01."
+          - name: YouTube Category
+            description: "Category display name."
+
+      - name: raw_dim_channel
+        description: "Channel master data. One row per channel."
+        columns:
+          - name: Channel ID
+            description: "Channel identifier, e.g. ch_001."
+          - name: Channel Name
+            description: "Channel display name."
+          - name: Channel published Date
+            description: "Date the channel was created, DD/MM/YYYY."
+
+      - name: raw_dim_video
+        description: "Video master data. Contains duplicate video IDs and 2 malformed channel IDs (see README)."
+        columns:
+          - name: Video ID
+            description: "Video identifier, e.g. vid_0001."
+          - name: Channel ID
+            description: "Owning channel. Two rows carry malformed IDs (ch_01, ch_0012); normalized in staging."
+          - name: Video Published Date
+            description: "Publish date, DD/MM/YYYY."
+          - name: Video Title
+            description: "Video title."
+          - name: Video Length (Seconds)
+            description: "Duration in seconds."
+          - name: Video data Shorts
+            description: "Format: 'Long-form' or 'Short-form'."
+          - name: Video data YouTube category
+            description: "Category ID of the video."
+
+      - name: raw_fact_daily_video_metrics
+        description: "Daily performance per video. The only source that changes daily."
+        # Only the fact is checked: the dimensions are reference data whose
+        # file can legitimately go unchanged for months.
+        freshness:
+          warn_after: {count: 2, period: day}
+          error_after: {count: 7, period: day}
+        config:
+          # DEMONSTRATION PATTERN: the extract has no load timestamp, so this uses the
+          # file's modified time. In CI that is the checkout time, so it always passes.
+          # With a real loader, use loaded_at_field on its load timestamp instead.
+          loaded_at_query: >-
+            select max(last_modified)
+            from read_blob('{{ env_var("YT_ANALYTICS_DATA_DIR", "data/raw") }}/raw_fact_daily_video_metrics.csv')
+        columns:
+          - name: Video ID
+            description: "Video the metrics belong to."
+          - name: Metrics Date
+            description: "Day the metrics cover, DD/MM/YYYY."
+          - name: Views
+            description: "Views that day. Thousands are comma-formatted in the export (\"2,279\")."
+          - name: Watch Time Minutes
+            description: "Minutes watched that day."
+          - name: Subscriber Net Change
+            description: "Subscribers gained minus lost that day; can be negative."
+          - name: Comments
+            description: "Comments posted that day."
+          - name: Likes
+            description: "Net likes that day; can be slightly negative when YouTube removes fraudulent likes."
+          - name: Shares
+            description: "Shares that day."
+          - name: Thumbnail Impressions
+            description: "Times the thumbnail was shown that day."
+          - name: Video level thumbnail impressions CTR (percentage)
+            description: "Thumbnail click-through rate. Despite the name, a fraction (0.0234 = 2.34%)."
