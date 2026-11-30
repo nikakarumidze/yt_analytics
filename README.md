@@ -1,7 +1,9 @@
 # yt_analytics
 
-A DBT project built on YouTube channel performance data for a digital content agency.
-Models cover 10 channels, 772 videos, and ~34K daily metric records across 5 content categories.
+A dbt + DuckDB project modelling YouTube channel performance data for a digital content agency.
+The source covers 10 channels, 764 videos and ~34.5K daily metric records across 5 content categories.
+
+The project turns raw CSV extracts into a tested **star schema** (one fact table, SCD Type 2 channel dimension, plus video, category and date dimensions), with reporting tables on top for the Power BI dashboard.
 
 ---
 
@@ -9,223 +11,228 @@ Models cover 10 channels, 772 videos, and ~34K daily metric records across 5 con
 
 | Tool | Role |
 |---|---|
-| DBT 1.11 | Transformation layer |
-| DuckDB 1.10 | Local analytical database |
-| DBeaver | SQL client / inspection |
-| Python | Data exploration and QA |
+| dbt-core 1.11 + dbt-duckdb 1.10 | Transformation layer |
+| DuckDB 1.5 | Local analytical database |
+| dbt_utils | Generic tests |
+| Power BI | Dashboard (`BI/`) |
 
 ---
 
-## Project Structure
+## Quick start
+
+```bash
+pip install dbt-duckdb
+cd yt_analytics
+dbt deps
+dbt build            # seeds → staging → snapshot → dims/fact → reporting, with all tests
+```
+
+A project-local `profiles.yml` points at `yt_analytics/dev.duckdb`, so no `~/.dbt` setup is needed.
+
+Expected result on a fresh clone: `PASS=121 WARN=1 ERROR=0`. The one warning is deliberate (see [Known source data issues](#known-source-data-issues)).
+
+---
+
+## Project structure
+
 ![dbt Lineage Graph](lineage.png)
 
 ```
 yt_analytics/
-├── seeds/                          # Raw CSV source files loaded via dbt seed
-│   ├── dim_category.csv
-│   ├── dim_channel.csv
-│   ├── dim_video.csv
-│   └── fact_daily_video_metrics.csv
+├── seeds/                              # Raw CSV extracts (loaded with dbt seed)
+│   ├── raw_dim_category.csv
+│   ├── raw_dim_channel.csv
+│   ├── raw_dim_video.csv
+│   └── raw_fact_daily_video_metrics.csv
 │
-├── snapshots/                      # SCD Type 2 history tracking
-│   ├── snap_dim_channel.sql
-│   └── schema.yml
+├── snapshots/
+│   └── snapshots.yml                   # snap_dim_channel: SCD Type 2 on the channel dimension
 │
 ├── models/
-│   ├── staging/                    # Layer 1: casting, renaming, deduplication
-│   │   ├── sources.yml
+│   ├── staging/                        # views: rename, cast, clean, deduplicate (1:1 with seeds)
 │   │   ├── schema.yml
 │   │   ├── stg_dim_category.sql
 │   │   ├── stg_dim_channel.sql
 │   │   ├── stg_dim_video.sql
 │   │   └── stg_fact_daily_video_metrics.sql
 │   │
-│   ├── intermediate/               # Layer 2: wide joined table
-│   │   ├── schema.yml
-│   │   └── int_video_metrics_joined.sql
-│   │
-│   └── marts/                      # Layer 3: business-facing aggregations
-│       ├── schema.yml
-│       ├── mart_channel_summary.sql
-│       ├── mart_video_performance.sql
-│       └── mart_category_trends.sql
+│   └── marts/
+│       ├── core/                       # star schema
+│       │   ├── schema.yml
+│       │   ├── dim_channel.sql         # SCD2, from the snapshot
+│       │   ├── dim_video.sql
+│       │   ├── dim_category.sql
+│       │   ├── dim_date.sql
+│       │   └── fct_video_daily_metrics.sql   # incremental
+│       │
+│       └── reporting/                  # aggregated tables read by Power BI
+│           ├── schema.yml
+│           ├── mart_channel_summary.sql
+│           ├── mart_video_performance.sql
+│           └── mart_category_trends.sql
+│
+├── tests/                              # singular tests
+│   ├── assert_marts_reconcile_to_fact.sql
+│   └── assert_ctr_is_impression_weighted.sql
 │
 ├── dbt_project.yml
-└── dev.duckdb                      # Local DuckDB database file
+└── profiles.yml
+```
+
+The seeds stand in for raw tables loaded by an ingestion tool, so they are referenced with `ref()` and there is no `sources.yml`.
+
+---
+
+## Data flow
+
+```
+seeds (raw_*)
+  └── staging (views)
+        ├── stg_dim_channel ──► snap_dim_channel (snapshot, SCD2) ──► dim_channel
+        ├── stg_dim_video ─────────────────────────────────────────► dim_video
+        ├── stg_dim_category ──────────────────────────────────────► dim_category
+        └── stg_fact_daily_video_metrics ──► dim_date
+                                         └─► fct_video_daily_metrics (incremental)
+                                                   └── reporting marts (tables) ──► Power BI
 ```
 
 ---
 
-## Data Flow
+## Dimensional model
 
-```
-seeds (raw CSVs)
-    └── staging        (view / table — clean, cast, deduplicate)
-         └── intermediate  (incremental table — wide joined grain)
-              └── marts    (views — aggregated business metrics)
-```
+| Model | Type | Grain | Key |
+|---|---|---|---|
+| `fct_video_daily_metrics` | Fact (incremental) | one row per video per day | `metric_id` (`video_id` + `date_day`) |
+| `dim_channel` | Dimension, SCD Type 2 | one row per channel **version** | `channel_key` (version), `channel_id` (durable) |
+| `dim_video` | Dimension, SCD Type 1 | one row per video | `video_id` |
+| `dim_category` | Dimension | one row per category | `category_id` |
+| `dim_date` | Dimension | one row per calendar day | `date_day` |
+
+**Fact columns**: keys (`date_day`, `video_id`, `channel_id`, `channel_key`) and measures only:
+`views`, `watch_time_minutes`, `subscriber_net_change`, `likes`, `comments`, `shares`,
+`thumbnail_impressions`, `thumbnail_clicks` (all additive), plus the daily `ctr` (non-additive).
+
+Descriptive attributes such as channel name, category and title are **not** copied into the fact. They are joined in from the dimensions at query time, so a dimension change applies to all history without reprocessing the fact.
+
+**Unknown members**: `dim_channel` and `dim_category` each include a `'-1'` row. Videos whose channel or category ID has no match point to it, so joins never drop rows and totals always reconcile.
+
+### Reporting marts
+
+These aggregate the star schema into the shapes the Power BI model reads. They are rebuilt in full on every run.
+
+| Model | Grain |
+|---|---|
+| `mart_channel_summary` | one row per channel (current name), full period |
+| `mart_video_performance` | one row per video, full period |
+| `mart_category_trends` | one row per category × month × video type |
 
 ---
 
-## Materialization Strategy
-
-| Model | Materialization | Reason |
-|---|---|---|
-| `stg_dim_category` | view | Tiny table, no transformation cost |
-| `stg_dim_channel` | view | Replaced by snapshot for history tracking |
-| `stg_dim_video` | view | Small, simple casts only |
-| `stg_fact_daily_video_metrics` | view | 34K rows, strptime cast + window function dedup |
-| `int_video_metrics_joined` | **incremental** | Central wide table; merge on `metric_id` (VARCHAR surrogate key); only new dates processed on each run |
-| `mart_channel_summary` | table | Aggregation on top of incremental int layer |
-| `mart_video_performance` | table | Aggregation on top of incremental int layer |
-| `mart_category_trends` | table | Aggregation on top of incremental int layer |
-
-## Upsert Logic
-
-### Intermediate layer — `int_video_metrics_joined`
-
-Uses `incremental_strategy='merge'` 
-
-**Surrogate key:** `metric_id = video_id || '_' || cast(metrics_date as varchar)`
+## Incremental strategy: `fct_video_daily_metrics`
 
 ```sql
-{{ config(
-    materialized='incremental',
-    unique_key='metric_id',
-    incremental_strategy='merge'
-) }}
+{{ config(materialized='incremental', unique_key='metric_id',
+          incremental_strategy='merge', on_schema_change='append_new_columns') }}
 
 {% if is_incremental() %}
-    where metrics_date > (select max(metrics_date) from {{ this }})
+where metrics_date >= (
+    select max(date_day) - interval '{{ var("fct_lookback_days") }} days' from {{ this }}
+)
 {% endif %}
 ```
 
-On the first run (or `--full-refresh`), the full history is loaded. On subsequent runs, only rows with a `metrics_date` newer than the current maximum are merged in. This is safe because staging deduplicates the source before this model runs.
+- **Lookback window**: each run re-reads the last `fct_lookback_days` (default 3) days instead of only dates after the max. Late-arriving rows and restated recent rows get merged in, and the merge on `metric_id` makes reruns idempotent.
+- **Older corrections**: widen the window for one run (`dbt build --vars '{fct_lookback_days: 30}'`) or rebuild with `--full-refresh`.
+- **No stale attributes**: the fact stores keys only, so renaming a channel or re-categorising a video needs no backfill.
 
-### Staging dims — `stg_dim_category`, `stg_dim_video`
-
-New records are inserted; changed records (e.g. updated category name or video length) are updated in place. The dims themselves are views — upsert behaviour is inherited from the seed reload cycle.
+This was verified by restating a row inside the window, restating one outside it, adding a new date and renaming a channel, then running `dbt build` without `--full-refresh`. The in-window row was updated, the new date was inserted, the out-of-window row was unchanged (as designed), and the rename was picked up.
 
 ---
 
-## Slowly Changing Dimensions (SCD Type 2) — `snap_dim_channel`
+## SCD Type 2: `snap_dim_channel` → `dim_channel`
 
-Channel names can change over time. Rather than overwriting, we track full history using a DBT snapshot.
+The snapshot is defined in `snapshots/snapshots.yml`:
 
-**File:** `snapshots/snap_dim_channel.sql`
-
-```sql
-{% snapshot snap_dim_channel %}
-{{
-    config(
-        target_schema='snapshots',
-        unique_key='channel_id',
-        strategy='check',
-        check_cols=['channel_name'],
-        invalidate_hard_deletes=True
-    )
-}}
-select ...
-{% endsnapshot %}
+```yaml
+- name: snap_dim_channel
+  relation: ref('stg_dim_channel')
+  config:
+    schema: snapshots
+    unique_key: channel_id
+    strategy: check
+    check_cols: ['channel_name', 'channel_published_date']
+    hard_deletes: invalidate
 ```
 
-DBT automatically adds:
+`dim_channel` turns the snapshot into a conformed SCD2 dimension:
 
 | Column | Meaning |
 |---|---|
-| `dbt_valid_from` | When this version of the record became active |
-| `dbt_valid_to` | When it was superseded (`NULL` = currently active) |
-| `dbt_scd_id` | Unique key per historical record |
+| `channel_key` | Version surrogate key (`dbt_scd_id`) |
+| `channel_id` | Durable natural key shared by all versions |
+| `valid_from` / `valid_to` | Validity window (`valid_to` is exclusive; `9999-12-31` = current) |
+| `is_current` | `true` for the latest version |
 
-To query only the current active channel name:
+The snapshot only starts recording on its first run, so each channel's first version is backdated to `1900-01-01`. That way every historical fact row resolves to a version.
 
-```sql
-select * from snap_dim_channel
-where dbt_valid_to is null
-```
-
----
-
-## Data Quality Tests
-
-Tests are split across three schema files, one per layer.
-
-### `models/staging/schema.yml`
-
-| Test | Column | Model |
-|---|---|---|
-| `unique` + `not_null` | `category_id` | stg_dim_category |
-| `unique` + `not_null` | `video_id` | stg_dim_video |
-| `not_null` | `channel_id`, `video_published_date`, `video_length_seconds` | stg_dim_video |
-| `relationships` | `channel_id → stg_dim_channel` | stg_dim_video |
-| `relationships` | `category_id → stg_dim_category` | stg_dim_video |
-| `accepted_values` | `video_type ∈ ['Long-form', 'Short-form']` | stg_dim_video |
-| `expression_is_true` | `video_length_seconds > 0` | stg_dim_video |
-| `not_null` | `video_id`, `metrics_date` | stg_fact |
-| `expression_is_true` | `views >= 0` | stg_fact |
-| `expression_is_true` | `watch_time_minutes >= 0` | stg_fact |
-| `expression_is_true` | `comments >= 0` | stg_fact |
-| `expression_is_true` | `likes >= 0` | stg_fact |
-| `expression_is_true` | `shares >= 0` | stg_fact |
-| `expression_is_true` | `thumbnail_impressions >= 0` | stg_fact |
-| `expression_is_true` | `ctr_pct between 0 and 1` | stg_fact |
-| `unique_combination_of_columns` | `(video_id, metrics_date)` | stg_fact |
-
-### `models/intermediate/schema.yml`
-
-Lighter tests — data quality was already enforced at staging. These guard against join fan-outs or broken references.
-
-| Test | Column/Combination |
-|---|---|
-| `unique_combination_of_columns` | `(video_id, metrics_date)` |
-| `not_null` | `video_id`, `metrics_date`, `channel_id`, `category_id` |
-| `expression_is_true` | `views >= 0` |
-| `accepted_values` | `video_type ∈ ['Long-form', 'Short-form']` |
-
-### `models/marts/schema.yml`
-
-Confirms aggregations produced sensible outputs.
-
-| Test | Column | Model |
-|---|---|---|
-| `unique` + `not_null` | `channel_id` | mart_channel_summary |
-| `expression_is_true` | `total_views >= 0` | mart_channel_summary |
-| `expression_is_true` | `like_rate between 0 and 1` | mart_channel_summary |
-| `unique` + `not_null` | `video_id` | mart_video_performance |
-| `expression_is_true` | `like_rate between 0 and 1` | mart_video_performance |
-| `unique_combination_of_columns` | `(category_name, metrics_month, video_type)` | mart_category_trends |
+How it is used downstream:
+- **Point-in-time**: `fct_video_daily_metrics.channel_key` is the channel version in effect on `date_day`. Join on `channel_key` to see a channel as it was at the time.
+- **Current**: the reporting marts join on `channel_id` with `is_current`, so they always show the latest channel name.
 
 ---
 
-## Key Data Quality Issues Found in Source Data
-
-| Issue | Table | Action |
-|---|---|---|
-| 5 null `video_id`s | dim_video | Filtered in staging |
-| 7 duplicate `video_id`s | dim_video | Deduplicated with `ROW_NUMBER()` |
-| 3 orphaned `channel_id`s (typos: `ch_01`, `ch_0012`) | dim_video | Left join; these videos have null channel attributes |
-| 22 duplicate `(video_id, metrics_date)` pairs | fact | Deduplicated — kept row with highest views |
-| 5 negative `views`, 11 negative `watch_time_minutes` | fact | Filtered out |
-| 329 negative `likes` (min = -3, 201 videos affected) | fact | Clamped to 0 with `greatest(..., 0)` — YouTube removes fraudulent likes |
-| December 2025 entirely missing | fact | Documented — usable date range is Jan–Mar 2026 |
-| Views stored as comma-formatted VARCHAR (`"2,279"`) | fact seed | Cleaned with `replace("Views", ',', '')` before cast |
-
----
-
-## Metrics Reference
+## Metric definitions
 
 | Metric | Formula |
 |---|---|
 | Total Views | `SUM(views)` |
-| Total Watch Time (hours) | `SUM(watch_time_minutes) / 60` |
-| Avg Watch Time per View | `SUM(watch_time_minutes) / NULLIF(SUM(views), 0)` |
+| Avg Watch Time per View (min) | `SUM(watch_time_minutes) / NULLIF(SUM(views), 0)` |
 | Like Rate | `SUM(likes) / NULLIF(SUM(views), 0)` |
-| Avg CTR | `AVG(ctr_pct)` |
-| Engagement Rate | `(SUM(likes) + SUM(comments) + SUM(shares)) / NULLIF(SUM(views), 0)` |
+| CTR (`avg_ctr`) | `SUM(thumbnail_clicks) / NULLIF(SUM(thumbnail_impressions), 0)` |
 | Net Subscriber Gain | `SUM(subscriber_net_change)` |
-| Upload Frequency | `COUNT(DISTINCT video_id) / COUNT(DISTINCT metrics_month)` |
 
-All division uses `NULLIF(denominator, 0)` to avoid division-by-zero errors (DuckDB equivalent of BigQuery's `SAFE_DIVIDE`).
+**CTR is impression-weighted.** The source has only a daily CTR, so staging derives `thumbnail_clicks = thumbnail_impressions * ctr`. CTR at any grain is then total clicks divided by total impressions. A plain `AVG(ctr)` over daily rows gives a day with 100 impressions the same weight as a day with 100,000, and it changes the channel ranking:
+
+| Channel | `AVG(ctr)` (wrong) | Weighted CTR (correct) |
+|---|---|---|
+| ch_010 | 5.94% (rank 1) | 3.94% (rank 5) |
+| ch_002 | 3.05% | 3.78% |
+| ch_004 | 4.66% | 3.76% |
+| ch_008 | 2.07% | 3.47% |
+
+Every ratio is built from summed numerators and denominators, never as an average of ratios. Each mart also exposes `total_clicks` and `total_impressions`, so BI tools can re-aggregate correctly.
+
+---
+
+## Tests
+
+105 data tests: generic tests in each layer's `schema.yml` plus 2 singular tests.
+
+| Layer | What is tested |
+|---|---|
+| Staging | Primary keys (`unique`, `not_null`); `(video_id, metrics_date)` uniqueness; non-negative measures; CTR within [0, 1]; `accepted_values` for video type; relationships video → channel and video → category |
+| Snapshot | `dbt_scd_id` unique; required columns not null |
+| Core | PKs on every dimension and the fact; **one current version per channel** (`unique` on `channel_id` where `is_current`); fact → `dim_date`, `dim_video`, `dim_channel` (on `channel_key`) relationships; dim_video → channel and category |
+| Reporting | PKs and grain uniqueness; rates within [0, 1]; no null channel names |
+| Singular | `assert_marts_reconcile_to_fact`: every mart's total views and impressions equal the fact's (catches dropped or fanned-out joins). `assert_ctr_is_impression_weighted`: mart CTR equals clicks / impressions recomputed from the fact |
+
+All tests use the dbt 1.10+ `data_tests:` / `arguments:` syntax.
+
+---
+
+## Known source data issues
+
+| Issue | Table | Handling |
+|---|---|---|
+| 5 null `video_id`s | raw_dim_video | Filtered in staging |
+| 3 duplicate `video_id`s | raw_dim_video | Deduplicated: earliest published record kept |
+| 2 videos with malformed `channel_id` (`ch_01`, `ch_0012`) | raw_dim_video | Not remapped, because it is ambiguous whether `ch_01` means `ch_001` or `ch_010`. They roll up to the `Unknown channel` member. The staging relationships test **warns** on these 2 and **errors** if any new orphans appear (`warn_if: ">0"`, `error_if: ">2"`) |
+| 22 duplicate `(video_id, metrics_date)` pairs | raw_fact | Deduplicated: row with highest views kept |
+| 5 negative `views`, 11 negative `watch_time_minutes` | raw_fact | Rows filtered out |
+| 329 negative `likes` (YouTube removes fraudulent likes) | raw_fact | Clamped to 0 |
+| December 2025 missing entirely | raw_fact | Documented. `dim_date` still has these days, so gaps are visible |
+| Views stored as comma-formatted text (`"2,279"`) | raw_fact | Seed loads as `varchar`; staging strips commas and casts |
+| CTR column labelled "percentage" but holds a fraction | raw_fact | Renamed to `ctr`, documented as a fraction |
 
 ---
 
@@ -233,61 +240,16 @@ All division uses `NULLIF(denominator, 0)` to avoid division-by-zero errors (Duc
 
 ![Dashboard](dashboard.png)
 
+The Power BI project in `BI/` reads the three reporting marts from `dev.duckdb`.
+
 ---
 
-## How to Run
-
-### First time setup
+## Common commands
 
 ```bash
-# Install dependencies
-pip install dbt-duckdb
-
-# Install dbt packages (dbt_utils)
-dbt deps
-
-# Load raw CSVs into DuckDB
-dbt seed
-
-# Run all models
-dbt run
-
-# Run SCD2 snapshot
-dbt snapshot
-
-# Run all data quality tests
-dbt test
+dbt build                                      # everything, in DAG order, with tests
+dbt build --select +mart_channel_summary       # one mart and everything upstream
+dbt build --select fct_video_daily_metrics --vars '{fct_lookback_days: 30}'
+dbt build --full-refresh                       # rebuild incremental models from scratch
+dbt docs generate && dbt docs serve            # lineage + documentation site
 ```
-
-### Incremental runs (after first load)
-
-```bash
-dbt run        # only processes new dates in int layer
-dbt snapshot   # checks for channel name changes
-dbt test       # validates all layers
-```
-
-### Full refresh (rebuild everything from scratch)
-
-```bash
-dbt seed --full-refresh
-dbt run --full-refresh
-dbt snapshot
-dbt test
-```
-
-### Run a single model and its dependencies
-
-```bash
-dbt run --select +mart_channel_summary    # runs all upstream models too
-dbt run --select int_video_metrics_joined
-dbt test --select stg_fact_daily_video_metrics
-```
-### View the docs locally
-
-```bash
-dbt docs generate
-dbt docs serve
-```
-
-Opens a browser at `http://localhost:8080` with the full lineage graph, model descriptions, and test results.

@@ -1,7 +1,5 @@
-{{ config(materialized='view') }}
-
 with source as (
-    select * from {{ ref('dim_category') }}
+    select * from {{ ref('raw_dim_category') }}
 ),
 
 renamed as (

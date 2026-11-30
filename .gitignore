@@ -1,2 +1,30 @@
+# Python virtual environment (created in the repo root)
+Lib/
+Scripts/
+Include/
+share/
+etc/
+pyvenv.cfg
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# dbt build artifacts
+target/
+logs/
+dbt_packages/
+**/target/
+**/logs/
+**/dbt_packages/
+
+# Local DuckDB databases (rebuilt by `dbt build`)
+*.duckdb
+*.duckdb.wal
+
+# Power BI local/cache files
 **/.pbi/localSettings.json
 **/.pbi/cache.abf
+
+# dbt local user id
+.user.yml

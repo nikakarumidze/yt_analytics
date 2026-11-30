@@ -1,6 +1,5 @@
-{{ config(materialized='view') }}
 with source as (
-    select * from {{ ref('dim_channel') }}
+    select * from {{ ref('raw_dim_channel') }}
 ),
 
 renamed as (
