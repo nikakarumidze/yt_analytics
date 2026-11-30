@@ -1,0 +1,119 @@
+version: 2
+
+models:
+
+  - name: mart_channel_summary
+    description: >
+      Reporting table. Grain: one row per channel (current name), full period.
+      Built from fct_video_daily_metrics + dim_channel. Videos with unmappable
+      channel IDs roll up to the 'Unknown channel' row so totals reconcile.
+    columns:
+      - name: channel_id
+        description: "Primary key."
+        data_tests:
+          - unique
+          - not_null
+      - name: channel_name
+        data_tests:
+          - not_null
+      - name: total_views
+        data_tests:
+          - not_null
+          - dbt_utils.expression_is_true:
+              arguments:
+                expression: ">= 0"
+      - name: total_watch_time_minutes
+        data_tests:
+          - dbt_utils.expression_is_true:
+              arguments:
+                expression: ">= 0"
+      - name: like_rate
+        data_tests:
+          - dbt_utils.expression_is_true:
+              arguments:
+                expression: "between 0 and 1"
+      - name: avg_ctr
+        description: "Impression-weighted CTR: total_clicks / total_impressions."
+        data_tests:
+          - dbt_utils.expression_is_true:
+              arguments:
+                expression: "between 0 and 1"
+
+  - name: mart_video_performance
+    description: >
+      Reporting table. Grain: one row per video, full period, with current
+      channel and category attributes.
+    columns:
+      - name: video_id
+        description: "Primary key."
+        data_tests:
+          - unique
+          - not_null
+      - name: video_title
+        data_tests:
+          - not_null
+      - name: channel_name
+        data_tests:
+          - not_null
+      - name: total_views
+        data_tests:
+          - not_null
+          - dbt_utils.expression_is_true:
+              arguments:
+                expression: ">= 0"
+      - name: like_rate
+        data_tests:
+          - dbt_utils.expression_is_true:
+              arguments:
+                expression: "between 0 and 1"
+      - name: avg_ctr
+        description: "Impression-weighted CTR: total_clicks / total_impressions."
+        data_tests:
+          - dbt_utils.expression_is_true:
+              arguments:
+                expression: "between 0 and 1"
+      - name: video_type
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ['Long-form', 'Short-form']
+
+  - name: mart_category_trends
+    description: "Reporting table. Grain: one row per category per month per video type."
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns:
+              - category_name
+              - metrics_month
+              - video_type
+    columns:
+      - name: category_name
+        data_tests:
+          - not_null
+      - name: metrics_month
+        data_tests:
+          - not_null
+      - name: video_type
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['Long-form', 'Short-form']
+      - name: total_views
+        data_tests:
+          - not_null
+          - dbt_utils.expression_is_true:
+              arguments:
+                expression: ">= 0"
+      - name: like_rate
+        data_tests:
+          - dbt_utils.expression_is_true:
+              arguments:
+                expression: "between 0 and 1"
+      - name: avg_ctr
+        description: "Impression-weighted CTR: total_clicks / total_impressions."
+        data_tests:
+          - dbt_utils.expression_is_true:
+              arguments:
+                expression: "between 0 and 1"
