@@ -1,0 +1,147 @@
+version: 2
+
+models:
+
+  - name: dim_channel
+    description: >
+      SCD Type 2 channel dimension, built from snap_dim_channel.
+      Grain: one row per channel version. Filter is_current = true for the
+      latest attributes; join on channel_key for point-in-time attributes.
+      Includes an unknown member (channel_key = '-1').
+    columns:
+      - name: channel_key
+        description: "Surrogate key of the channel version (snapshot dbt_scd_id)."
+        data_tests:
+          - unique
+          - not_null
+      - name: channel_id
+        description: "Durable natural key, shared by all versions of a channel."
+        data_tests:
+          - not_null
+          - unique:
+              config:
+                where: "is_current"
+      - name: channel_name
+        data_tests:
+          - not_null
+      - name: valid_from
+        description: "Start of validity (inclusive). First version is backdated to 1900-01-01."
+        data_tests:
+          - not_null
+      - name: valid_to
+        description: "End of validity (exclusive). 9999-12-31 for the current version."
+        data_tests:
+          - not_null
+      - name: is_current
+        data_tests:
+          - not_null
+
+  - name: dim_video
+    description: >
+      Video dimension. Grain: one row per video. Unmatched channel/category IDs
+      are mapped to the '-1' unknown member; source_channel_id keeps the raw value.
+    columns:
+      - name: video_id
+        data_tests:
+          - unique
+          - not_null
+      - name: video_title
+        data_tests:
+          - not_null
+      - name: video_type
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ['Long-form', 'Short-form']
+      - name: channel_id
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_channel')
+                field: channel_id
+      - name: category_id
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_category')
+                field: category_id
+
+  - name: dim_category
+    description: "Category dimension. Grain: one row per YouTube category, plus an unknown member ('-1')."
+    columns:
+      - name: category_id
+        data_tests:
+          - unique
+          - not_null
+      - name: category_name
+        data_tests:
+          - not_null
+
+  - name: dim_date
+    description: "Date dimension. Grain: one row per calendar day across the metrics date range."
+    columns:
+      - name: date_day
+        data_tests:
+          - unique
+          - not_null
+
+  - name: fct_video_daily_metrics
+    description: >
+      Daily video performance fact. Grain: one row per video per day.
+      Incremental (merge on metric_id) with a trailing lookback window of
+      var('fct_lookback_days') days. Contains only keys and measures.
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns:
+              - video_id
+              - date_day
+    columns:
+      - name: metric_id
+        description: "Primary key: video_id || '_' || date_day."
+        data_tests:
+          - unique
+          - not_null
+      - name: date_day
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_date')
+                field: date_day
+      - name: video_id
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_video')
+                field: video_id
+      - name: channel_id
+        description: "Durable channel key; join to dim_channel where is_current for latest attributes."
+        data_tests:
+          - not_null
+      - name: channel_key
+        description: "Channel version in effect on date_day (SCD2 point-in-time key)."
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_channel')
+                field: channel_key
+      - name: views
+        data_tests:
+          - not_null
+          - dbt_utils.expression_is_true:
+              arguments:
+                expression: ">= 0"
+      - name: thumbnail_impressions
+        data_tests:
+          - not_null
+      - name: thumbnail_clicks
+        description: "Derived: thumbnail_impressions * ctr. Additive."
+        data_tests:
+          - not_null
+      - name: ctr
+        description: "Daily CTR (fraction). Non-additive: aggregate as sum(thumbnail_clicks) / sum(thumbnail_impressions)."

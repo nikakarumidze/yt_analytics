@@ -1,0 +1,9 @@
+# Project-local profile so a fresh clone runs without editing ~/.dbt/profiles.yml.
+# dbt looks for profiles.yml in the working directory first.
+yt_analytics:
+  target: dev
+  outputs:
+    dev:
+      type: duckdb
+      path: dev.duckdb
+      threads: 4
